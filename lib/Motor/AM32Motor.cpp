@@ -32,10 +32,11 @@ bool AM32Motor::init() {
     gpio_config_t pull_cfg = {};
     pull_cfg.pin_bit_mask = 1ULL << _gpioPin;
     pull_cfg.mode = GPIO_MODE_OUTPUT_OD;
+    pull_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+    pull_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
     pull_cfg.intr_type = GPIO_INTR_DISABLE;
     gpio_config(&pull_cfg);
     gpio_set_level((gpio_num_t)_gpioPin, 1);
-    delay(2500);
 
     _tbit = RMT_RES_HZ / BITRATE_DSHOT600;
     _t0h = (uint16_t)((uint32_t)_tbit * 3 / 8);
@@ -60,8 +61,8 @@ bool AM32Motor::init() {
     txc.resolution_hz = RMT_RES_HZ;
     txc.mem_block_symbols = RMT_MEM;
     txc.trans_queue_depth = 2;
-    txc.flags.io_loop_back = true;  
-    txc.flags.io_od_mode = true; 
+    txc.flags.io_loop_back = true;
+    txc.flags.io_od_mode = true;
     if (rmt_new_tx_channel(&txc, &_tx) != ESP_OK) return false;
 
     rmt_copy_encoder_config_t enc = {};
@@ -71,12 +72,15 @@ bool AM32Motor::init() {
     if (rmt_enable(_rx) != ESP_OK) return false;
     if (rmt_enable(_tx) != ESP_OK) return false;
 
-    _beginUs = esp_timer_get_time();
+    _beginUs = 0;
     _escArmed = false;
+    _mode3dSent = false;
     _edtEnabled = false;
+    _edtSeen = false;
+    _lastCmdUs = 0;
+    _lastEdtType = 0;
     _initialized = true;
 
-    sendRaw(DSHOT_CMD_MOTOR_STOP);
     return true;
 }
 
@@ -197,20 +201,27 @@ bool AM32Motor::sendRaw(uint16_t value) {
         fresh = (_status == DSHOT_RX_OK);
     }
 
+    const int64_t nowUs = esp_timer_get_time();
+    if (_beginUs == 0) {
+        _beginUs = nowUs;
+    }
+
     if (!_escArmed) {
-        if (esp_timer_get_time() - _beginUs < ARM_HOLD_US) {
-            value = DSHOT_CMD_MOTOR_STOP; 
+        if (nowUs - _beginUs < 2000000) {
+            value = DSHOT_CMD_MOTOR_STOP;
         } else {
-            _escArmed = true; 
+            _escArmed = true;
             sendCommand(DSHOT_CMD_3D_MODE_ON, 10);
+            _mode3dSent = true;
+            _lastCmdUs = nowUs;
             value = _cmd;
             _cmdRepeat--;
         }
     } else if (_cmdRepeat > 0) {
         value = _cmd;
         _cmdRepeat--;
-    } else if (!_edtEnabled) {
-        _edtEnabled = true;
+    } else if (!_edtSeen && value == DSHOT_CMD_MOTOR_STOP && (nowUs - _lastCmdUs >= 500000)) {
+        _lastCmdUs = nowUs;
         sendCommand(DSHOT_CMD_EDT_ENABLE, 10);
         value = _cmd;
         _cmdRepeat--;
@@ -289,6 +300,7 @@ void AM32Motor::apply(uint16_t data12) {
     if (type != 0 && (type & 1) == 0) {
         const uint8_t val = data12 & 0xFF;
         _edtSeen = true;
+        _lastEdtType = type;
         switch (type) {
             case 0x02: _edtTemp = val; break;
             case 0x04: _edtVolts = val * 0.25f; break;
