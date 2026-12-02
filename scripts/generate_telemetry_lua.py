@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 
 import argparse
@@ -33,12 +34,11 @@ def read_fields():
 
     for line in lines:
         if not inside_map:
-            if re.match(r"^\s*#define\s+TELEMETRY_FIELD_MAP\(X\)", line):
-                inside_map = True
-            continue
+            if not re.match(r"^\s*#define\s+TELEMETRY_FIELD_MAP\(X\)", line):
+                continue
+            inside_map = True
 
-        match = re.search(r"\bX\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)", line)
-        if match:
+        for match in re.finditer(r"\bX\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)", line):
             fields.append((match.group(1), match.group(2)))
 
         if not line.rstrip().endswith("\\"):

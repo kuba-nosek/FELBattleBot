@@ -1,44 +1,34 @@
 #include "Core/ModeHandler.h"
 
-ModeHandler::ModeHandler() : _currentMode(&_idleMode) {}
+ModeHandler::ModeHandler() : _currentMode(&_idleMode), _initialized(false) {}
 
 bool ModeHandler::update(RobotCore& robot) {
     const DriveModeType requestedMode = robot.state.requestedMode;
     const DriveModeType currentMode = robot.state.currentMode;
-    if(requestedMode == currentMode) {
+
+    IRobotMode* targetMode = &_idleMode;
+    const DriveModeType resolvedMode = resolveMode(requestedMode, targetMode);
+
+    if(_initialized && resolvedMode == currentMode) {
         return false;
     }
 
-    changeMode(requestedMode, robot);
+    _initialized = true;
+    _currentMode = targetMode;
+    robot.state.currentMode = resolvedMode;
+
+    // Trigger initialization routine of the active mode
+    _currentMode->init(robot);
     return true;
 }
 
-DriveModeType ModeHandler::decodeMode(bool leftSwitch, bool rightSwitch) const {
-    if(!leftSwitch) {
-        return DriveModeType::Idle;
-    }
-
-    return rightSwitch ? DriveModeType::Forward : DriveModeType::Spin;
-}
-
-void ModeHandler::changeMode(DriveModeType newMode, RobotCore& robot) {
-    switch(newMode) {
-        case DriveModeType::Forward:
-            _currentMode = &_forwardMode;
-            break;
-        case DriveModeType::Spin:
-            _currentMode = &_spinMode;
-            break;
+DriveModeType ModeHandler::resolveMode(DriveModeType requestedMode, IRobotMode*& targetMode) {
+    switch(requestedMode) {
+        // Add cases for robot-specific modes here
         default:
-            _currentMode = &_idleMode;
-            newMode = DriveModeType::Idle;
-            break;
+            targetMode = &_idleMode;
+            return DriveModeType::Idle;
     }
-
-    robot.state.currentMode = newMode;
-
-    // Trigger initialization routine of the new mode
-    _currentMode->init(robot);
 }
 
 IRobotMode* ModeHandler::getCurrentMode() const {

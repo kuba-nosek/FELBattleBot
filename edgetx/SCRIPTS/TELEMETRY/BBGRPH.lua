@@ -9,57 +9,34 @@ local HISTORY_SIZE = 64
 local STALE_TICKS = 100 -- getTime() uses 10 ms ticks
 local RAW_ROWS_PER_PAGE = 5
 
-local SCHEMA_KEY = "mode:uint8_t,rpm:float,accel1X:float,accel1Y:float,accel1Z:float,accel2X:float,accel2Y:float,accel2Z:float,escLeftRpm:int32_t,escLeftVolts:float,escRightRpm:int32_t,escRightVolts:float"
-local PAYLOAD_SIZE = 52
+local SCHEMA_KEY = "mode:uint8_t"
+local PAYLOAD_SIZE = 8
 local fields = {
   { name="mode", type="uint8_t", size=1, offset=8 },
-  { name="rpm", type="float", size=4, offset=9 },
-  { name="accel1X", type="float", size=4, offset=13 },
-  { name="accel1Y", type="float", size=4, offset=17 },
-  { name="accel1Z", type="float", size=4, offset=21 },
-  { name="accel2X", type="float", size=4, offset=25 },
-  { name="accel2Y", type="float", size=4, offset=29 },
-  { name="accel2Z", type="float", size=4, offset=33 },
-  { name="escLeftRpm", type="int32_t", size=4, offset=37 },
-  { name="escLeftVolts", type="float", size=4, offset=41 },
-  { name="escRightRpm", type="int32_t", size=4, offset=45 },
-  { name="escRightVolts", type="float", size=4, offset=49 },
 }
 local SCREEN = "graph"
 
-local fieldByName = {}
+-- Optional mapping from TELEMETRY_FIELD_MAP names to native EdgeTX sensors.
+-- Example:
+--   battVolts = { id=0xBB01, name="BATT", unit=UNIT_VOLTS, precision=2, scale=100 },
+--   weaponRpm = { id=0xBB02, name="WRPM", unit=UNIT_RPMS, precision=0, scale=1 },
+local knownSensors = {}
+
+-- Optional display names matching DriveModeType values in include/DriveModeType.h.
+local modeNames = {
+  [1] = "IDLE"
+}
+
+local graphFields = {}
 for index=1,#fields do
-  fieldByName[fields[index].name] = fields[index]
-end
-
-local knownSensors = {
-  rpm = { id=0xBB01, name="RPM", unit=UNIT_RPMS, precision=0 },
-  accel1X = { id=0xBB02, name="A1X", unit=UNIT_G, precision=2 },
-  accel1Y = { id=0xBB03, name="A1Y", unit=UNIT_G, precision=2 },
-  accel1Z = { id=0xBB04, name="A1Z", unit=UNIT_G, precision=2 },
-  accel2X = { id=0xBB05, name="A2X", unit=UNIT_G, precision=2 },
-  accel2Y = { id=0xBB06, name="A2Y", unit=UNIT_G, precision=2 },
-  accel2Z = { id=0xBB07, name="A2Z", unit=UNIT_G, precision=2 }
-}
-
-local axisDefinitions = {
-  { key="accel1X", label="A1X" },
-  { key="accel1Y", label="A1Y" },
-  { key="accel1Z", label="A1Z" },
-  { key="accel2X", label="A2X" },
-  { key="accel2Y", label="A2Y" },
-  { key="accel2Z", label="A2Z" }
-}
-
-local graphAxes = {}
-for index=1,#axisDefinitions do
-  local axis = axisDefinitions[index]
-  if fieldByName[axis.key] ~= nil then graphAxes[#graphAxes + 1] = axis end
+  if fields[index].name ~= "mode" then
+    graphFields[#graphFields + 1] = fields[index]
+  end
 end
 
 if FEL_BBOT_STATE == nil or FEL_BBOT_STATE.schemaKey ~= SCHEMA_KEY then
-  local sharedHistory = { rpm={} }
-  for index=1,#graphAxes do sharedHistory[graphAxes[index].key] = {} end
+  local sharedHistory = {}
+  for index=1,#graphFields do sharedHistory[graphFields[index].name] = {} end
 
   FEL_BBOT_STATE = {
     schemaKey=SCHEMA_KEY,
@@ -77,13 +54,13 @@ if FEL_BBOT_STATE == nil or FEL_BBOT_STATE.schemaKey ~= SCHEMA_KEY then
 end
 
 local state = FEL_BBOT_STATE
-local selectedAxis = 1
+local selectedField = 1
 local rawPage = 1
 
 local function resetState()
   state.values = {}
-  state.history = { rpm={} }
-  for index=1,#graphAxes do state.history[graphAxes[index].key] = {} end
+  state.history = {}
+  for index=1,#graphFields do state.history[graphFields[index].name] = {} end
 
   state.historyPosition = 0
   state.historyCount = 0
@@ -92,8 +69,12 @@ local function resetState()
   state.rejectedCount = 0
   state.lastSequence = nil
   state.lastPacketTime = nil
-  selectedAxis = 1
+  selectedField = 1
   rawPage = 1
+end
+
+local function isFinite(value)
+  return value ~= nil and value == value and value ~= math.huge and value ~= -math.huge
 end
 
 local function hasBit(value, index)
@@ -160,23 +141,18 @@ end
 
 local function publishKnownField(name, value)
   local sensor = knownSensors[name]
-  if sensor == nil or value == nil then return end
+  if sensor == nil or not isFinite(value) then return end
 
-  local publishedValue = value
-  if name ~= "rpm" then
-    -- Configured acceleration is m/s^2; EdgeTX UNIT_G uses centi-g.
-    publishedValue = round(value * 100 / 9.80665)
-  end
-
-  setTelemetryValue(sensor.id, 0, 0, round(publishedValue), sensor.unit, sensor.precision, sensor.name)
+  local scale = sensor.scale or 1
+  local publishedValue = round(value * scale)
+  setTelemetryValue(sensor.id, 0, 0, publishedValue, sensor.unit, sensor.precision, sensor.name)
 end
 
 local function appendHistory()
   state.historyPosition = state.historyPosition % HISTORY_SIZE + 1
   if state.historyCount < HISTORY_SIZE then state.historyCount = state.historyCount + 1 end
-  state.history.rpm[state.historyPosition] = state.values.rpm
-  for index=1,#graphAxes do
-    local key = graphAxes[index].key
+  for index=1,#graphFields do
+    local key = graphFields[index].name
     state.history[key][state.historyPosition] = state.values[key]
   end
 end
@@ -248,13 +224,25 @@ local function historyAt(series, chronologicalIndex)
   return series[index]
 end
 
-local function drawSeries(series, x, y, width, height, minimum, maximum, absolute)
+local function seriesRange(series)
+  local minimum = nil
+  local maximum = nil
+  for point=1,state.historyCount do
+    local value = historyAt(series, point)
+    if isFinite(value) then
+      if minimum == nil or value < minimum then minimum = value end
+      if maximum == nil or value > maximum then maximum = value end
+    end
+  end
+  return minimum, maximum
+end
+
+local function drawSeries(series, x, y, width, height, minimum, maximum)
   local previousX = nil
   local previousY = nil
   for point=1,state.historyCount do
     local value = historyAt(series, point)
-    if value ~= nil then
-      if absolute then value = math.abs(value) end
+    if isFinite(value) then
       value = clamp(value, minimum, maximum)
       local px = x
       if HISTORY_SIZE > 1 then px = x + math.floor((point - 1) * (width - 1) / (HISTORY_SIZE - 1)) end
@@ -269,77 +257,60 @@ local function drawSeries(series, x, y, width, height, minimum, maximum, absolut
   end
 end
 
-local function formatAcceleration(value)
-  if value == nil then return "--" end
-  return string.format("%.3f", value)
-end
-
 local function formatInteger(value)
-  if value == nil then return "--" end
+  if not isFinite(value) then return "--" end
   return string.format("%.0f", value)
 end
 
+local function formatFieldValue(field, value)
+  if not isFinite(value) then return "--" end
+  if field.type == "float" then return string.format("%.6g", value) end
+  return formatInteger(value)
+end
+
 local function drawGraph()
-  if #graphAxes == 0 then
+  if #graphFields == 0 then
     drawHeader("BBOT GRAPH")
-    lcd.drawText(LCD_W / 2, 28, "NO ACCEL FIELDS", SMLSIZE + CENTER)
+    lcd.drawText(LCD_W / 2, 28, "NO GRAPH FIELDS", SMLSIZE + CENTER)
     return
   end
 
-  local axis = graphAxes[selectedAxis]
-  drawHeader("BBOT " .. axis.label)
+  local field = graphFields[selectedField]
+  local series = state.history[field.name]
+  drawHeader(field.name .. " " .. selectedField .. "/" .. #graphFields)
 
-  lcd.drawRectangle(0, 9, LCD_W, 23)
-  lcd.drawText(2, 10, "RPM", SMLSIZE)
-  if state.values.rpm ~= nil then lcd.drawNumber(LCD_W - 2, 10, state.values.rpm, SMLSIZE + RIGHT) end
-  drawSeries(state.history.rpm, 1, 10, LCD_W - 2, 21, 0, 4000, true)
+  lcd.drawRectangle(0, 9, LCD_W, 45)
+  lcd.drawText(LCD_W - 2, 10, formatFieldValue(field, state.values[field.name]), SMLSIZE + RIGHT)
 
-  lcd.drawRectangle(0, 37, LCD_W, 27)
-  lcd.drawText(2, 38, axis.label, SMLSIZE)
-  lcd.drawLine(1, 50, LCD_W - 2, 50, DOTTED, 0)
-  local current = state.values[axis.key]
-  if current ~= nil then
-    lcd.drawText(LCD_W - 2, 38, formatAcceleration(current) .. "m/s2", SMLSIZE + RIGHT)
+  local minimum, maximum = seriesRange(series)
+  if minimum ~= nil and maximum ~= nil then
+    if minimum == maximum then
+      minimum = minimum - 1
+      maximum = maximum + 1
+    end
+    drawSeries(series, 1, 18, LCD_W - 2, 35, minimum, maximum)
+    lcd.drawText(0, 56, "MIN " .. formatFieldValue(field, minimum), SMLSIZE)
+    lcd.drawText(LCD_W, 56, "MAX " .. formatFieldValue(field, maximum), SMLSIZE + RIGHT)
+  else
+    lcd.drawText(LCD_W / 2, 28, "NO SAMPLES", SMLSIZE + CENTER)
   end
-  drawSeries(state.history[axis.key], 1, 38, LCD_W - 2, 25, -1000, 1000, false)
 end
 
 local function drawFormattedValues()
   drawHeader("BBOT VALUES")
-  local modeNames = { [1]="IDLE", [2]="FWD", [3]="SPIN" }
-  local modeText = state.values.mode == nil and "--" or modeNames[state.values.mode] or formatInteger(state.values.mode)
-  lcd.drawText(0, 10, "MODE " .. modeText, SMLSIZE)
-  
-  -- Původní teoretické RPM z IMU
-  lcd.drawText(LCD_W, 10, "RPM " .. formatInteger(state.values.rpm), SMLSIZE + RIGHT)
-  
-  -- Akcelerometry
-  lcd.drawText(0, 22,
-    "A1 " .. formatAcceleration(state.values.accel1X) .. " " ..
-    formatAcceleration(state.values.accel1Y) .. " " .. formatAcceleration(state.values.accel1Z), SMLSIZE)
-  lcd.drawText(0, 34,
-    "A2 " .. formatAcceleration(state.values.accel2X) .. " " ..
-    formatAcceleration(state.values.accel2Y) .. " " .. formatAcceleration(state.values.accel2Z), SMLSIZE)
-    
-  -- NOVÉ: Vykreslení ESC telemetrie (Otáčky)
-  lcd.drawText(0, 46, "ESC L " .. formatInteger(state.values.escLeftRpm) .. "  R " .. formatInteger(state.values.escRightRpm), SMLSIZE)
-  
-  -- NOVÉ: Vykreslení ESC telemetrie (Napětí a proud)
-  lcd.drawText(0, 56, "BATT " .. formatAcceleration(state.values.escLeftVolts) .. "V " .. formatAcceleration(state.values.escLeftAmps) .. "A", SMLSIZE)
 
-  -- Informace o síti jsem přesunul doprava
-  lcd.drawText(LCD_W, 46, "RX " .. state.packetCount .. " DR " .. state.droppedCount, SMLSIZE + RIGHT)
-  lcd.drawText(LCD_W, 56, "REJ " .. state.rejectedCount, SMLSIZE + RIGHT)
+  local modeValue = state.values.mode
+  local modeText = modeValue == nil and "--" or modeNames[modeValue] or formatInteger(modeValue)
+  lcd.drawText(0, 11, "MODE " .. modeText, SMLSIZE)
+
+  -- TODO: Add robot-specific formatted telemetry rows here (y = 22..44).
+
+  lcd.drawText(0, 46, "RX " .. state.packetCount .. " DR " .. state.droppedCount, SMLSIZE)
+  lcd.drawText(0, 56, "REJ " .. state.rejectedCount, SMLSIZE)
 end
 
 local function rawPageCount()
   return math.max(1, math.ceil(#fields / RAW_ROWS_PER_PAGE))
-end
-
-local function formatRawValue(field, value)
-  if value == nil then return "--" end
-  if field.type == "float" then return string.format("%.6g", value) end
-  return formatInteger(value)
 end
 
 local function drawRawValues()
@@ -353,17 +324,17 @@ local function drawRawValues()
     if field ~= nil then
       local y = 11 + row * 10
       lcd.drawText(0, y, field.name, SMLSIZE)
-      lcd.drawText(LCD_W, y, formatRawValue(field, state.values[field.name]), SMLSIZE + RIGHT)
+      lcd.drawText(LCD_W, y, formatFieldValue(field, state.values[field.name]), SMLSIZE + RIGHT)
     end
   end
 end
 
 local function handleEvent(screen, event)
-  if screen == "graph" and #graphAxes > 0 then
+  if screen == "graph" and #graphFields > 0 then
     if event == EVT_VIRTUAL_NEXT or event == EVT_ROT_RIGHT or event == EVT_PLUS_BREAK then
-      selectedAxis = selectedAxis % #graphAxes + 1
+      selectedField = selectedField % #graphFields + 1
     elseif event == EVT_VIRTUAL_PREV or event == EVT_ROT_LEFT or event == EVT_MINUS_BREAK then
-      selectedAxis = (selectedAxis - 2) % #graphAxes + 1
+      selectedField = (selectedField - 2) % #graphFields + 1
     end
   elseif screen == "raw" then
     if event == EVT_VIRTUAL_NEXT or event == EVT_ROT_RIGHT or event == EVT_PLUS_BREAK then

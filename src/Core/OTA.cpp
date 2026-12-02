@@ -54,11 +54,17 @@ void reportStatus(OTAStatus status) {
     while(true) {
         ArduinoOTA.handle();
 
-        if(!isUpdating) {
-            reportStatus(WiFi.softAPgetStationNum() > 0 ? OTAStatus::Connected : OTAStatus::Waiting);
+        if(activeCallbacks.onTick) {
+            activeCallbacks.onTick();
         }
 
-        if(activeCallbacks.shouldExit && activeCallbacks.shouldExit()) ESP.restart();
+        if(!isUpdating) {
+            reportStatus(WiFi.softAPgetStationNum() > 0 ? OTAStatus::Connected : OTAStatus::Waiting);
+
+            if(activeCallbacks.shouldExit && activeCallbacks.shouldExit()) {
+                ESP.restart();
+            }
+        }
 
         vTaskDelay(pdMS_TO_TICKS(10));
     }

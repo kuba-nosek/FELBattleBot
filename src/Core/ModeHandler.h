@@ -1,22 +1,20 @@
 #pragma once
-#include "Modes/ForwardMode.h"
-#include "Modes/IdleMode.h"
-#include "Modes/SpinMode.h"
+
 #include "IRobot.h"
+#include "Modes/IdleMode.h"
 
 class ModeHandler {
   public:
     ModeHandler();
 
     bool update(RobotCore& robot);
-    DriveModeType decodeMode(bool leftSwitch, bool rightSwitch) const;
     IRobotMode* getCurrentMode() const;
 
   private:
     IRobotMode* _currentMode;
+    bool _initialized;
     IdleMode _idleMode;
-    ForwardMode _forwardMode;
-    SpinMode _spinMode;
+    // Add instances of robot-specific modes here
 
-    void changeMode(DriveModeType newMode, RobotCore& robot);
+    DriveModeType resolveMode(DriveModeType requestedMode, IRobotMode*& targetMode);
 };

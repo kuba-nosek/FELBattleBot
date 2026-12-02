@@ -2,4 +2,8 @@
 
 #include <stdint.h>
 
-enum DriveModeType : uint8_t { Invalid, Idle, Forward, Spin };
+enum DriveModeType : uint8_t {
+    Invalid,
+    Idle,
+    // Add robot-specific modes here
+};

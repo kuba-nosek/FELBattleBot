@@ -14,6 +14,7 @@ enum class OTAStatus : uint8_t {
 struct OTACallbacks {
     void (*onStatus)(OTAStatus) = nullptr;
     bool (*shouldExit)() = nullptr;
+    void (*onTick)() = nullptr;
 };
 
 [[noreturn]] void enterOtaMode(const OTACallbacks& callbacks);
