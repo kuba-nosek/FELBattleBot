@@ -44,6 +44,9 @@ public:
     int32_t getRpm() const override { return _erpm / _polePairs; }
     float getVoltage() const override { return _edtVolts; }
     float getCurrent() const override { return _edtAmps; }
+    float getTemperature() const { return _edtTemp; }
+    bool isEdtSeen() const { return _edtSeen; }
+    uint8_t getLastEdtType() const { return _lastEdtType; }
 
 private:
     uint8_t _gpioPin;
@@ -87,6 +90,10 @@ private:
 
     bool _edtSeen = false;
     float _edtTemp = NAN, _edtVolts = NAN, _edtAmps = NAN;
+
+    bool _mode3dSent = false;
+    int64_t _lastCmdUs = 0;
+    uint8_t _lastEdtType = 0;
 
     bool sendRaw(uint16_t value);
     void buildFrame(uint16_t value);

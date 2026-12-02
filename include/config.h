@@ -43,7 +43,7 @@ constexpr uint32_t TASK_LED_HZ = 1000;
 // 4. MOTOR & DRIVE SETTINGS
 // ==========================================
 constexpr bool MOTOR_LEFT_REVERSED = false;
-constexpr bool MOTOR_RIGHT_REVERSED = true;
+constexpr bool MOTOR_RIGHT_REVERSED = false;
 constexpr uint8_t MOTOR_POLE_PAIRS = 7;
 
 // ==========================================

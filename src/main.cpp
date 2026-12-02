@@ -124,11 +124,11 @@ void setup() {
 // ====================================================================
 // TASK IMPLEMENTATIONS
 // ====================================================================
-
 void mainThread(void* pvParameters) {
     
     modeHandler.update(robot);
     bool wasConnected = false;
+    uint32_t lastDebugPrintMs = 0;
 
     while(true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -153,12 +153,10 @@ void mainThread(void* pvParameters) {
         if (robot.hw.leftEscFeedback && robot.hw.leftEscFeedback->isFeedbackValid()) {
             robot.state.escLeftRpm = robot.hw.leftEscFeedback->getRpm();
             robot.state.escLeftVolts = robot.hw.leftEscFeedback->getVoltage();
-            // robot.state.escLeftAmps = robot.hw.leftEscFeedback->getCurrent();
         }
         if (robot.hw.rightEscFeedback && robot.hw.rightEscFeedback->isFeedbackValid()) {
             robot.state.escRightRpm = robot.hw.rightEscFeedback->getRpm();
             robot.state.escRightVolts = robot.hw.rightEscFeedback->getVoltage();
-            // robot.state.escRightAmps = robot.hw.rightEscFeedback->getCurrent();
         }
 
         const bool modeChanged = modeHandler.update(robot);
