@@ -1,189 +1,243 @@
-# ESP32-S3 Modular Combat Robot Firmware
+# ESP32-S3 Melty Brain Combat Robot Firmware (150g Antweight)
 
-This repository contains the modular, FreeRTOS-based firmware for a differential-drive combat robot, built on the dual-core **ESP32-S3 WROOM-1** microcontroller. The system is designed for high-performance real-time execution, integrating custom libraries for DShot motor control, CRSF radio communication, and SPI accelerometer handling. 
+Modular, real-time FreeRTOS firmware for a 150 g Antweight differential-drive **Melty Brain** combat robot built around a custom **ESP32-S3-WROOM-1** PCB. The firmware integrates Bidirectional DShot600 motor control with Extended DShot Telemetry (EDT), dual high-g SPI accelerometers, ExpressLRS/CRSF radio control with custom EdgeTX telemetry, a hardware-timed WS2812B POV LED strip, and Wi-Fi Over-The-Air (OTA) updates.
 
-The architecture is explicitly prepared for advanced kinetic operations, including "Melty Brain" rotational translation.
+**Author:** Jakub Nosek (CTU FEE Prague)
 
 ## Table of Contents
-- [System Architecture](#system-architecture)
-- [Thread Safety & State Management](#thread-safety--state-management)
+- [Hardware Architecture](#hardware-architecture)
+- [Repository Structure](#repository-structure)
+- [Build, Flash & OTA Updates](#build-flash--ota-updates)
+- [System Architecture & Thread Safety](#system-architecture--thread-safety)
+- [FreeRTOS Threading & Timing](#freertos-threading--timing)
 - [Custom Libraries (`lib/`)](#custom-libraries-lib)
-- [Core Application Logic (`src/`)](#core-application-logic-src)
+- [Controls & Drive Modes](#controls--drive-modes)
 - [EdgeTX Telemetry](#edgetx-telemetry)
-- [Visual Feedback (LED UI & POV)](#visual-feedback-led-ui--pov)
-- [FreeRTOS Threading Structure](#freertos-threading-structure)
-- [Safety and Failsafes](#safety-and-failsafes)
+- [Visual Feedback (Status LED & POV Strip)](#visual-feedback-status-led--pov-strip)
+- [Safety & Failsafes](#safety--failsafes)
 
 ---
 
-## System Architecture
+## Hardware Architecture
 
-The firmware operates on a clean **State-Driven Object-Oriented** model within a multi-threaded FreeRTOS environment. 
+The firmware targets a custom combat robot PCB featuring the following peripherals (pin assignments defined in `include/config.h`):
 
-The core data structure is `RobotCore`, which strictly separates data from physical actions:
-1.  **`RobotState` (What the robot feels/knows):** Contains continuous dynamic data such as current time (ms), receiver inputs, accelerometer data, and connection status. This structure is strictly thread-safe.
-2.  **`RobotHardware` (What the robot controls):** Contains pointers directly to the hardware abstraction objects (Motors, LED, Receiver).
-3.  **Process & Output:** A centralized state machine (`ModeHandler`) delegates execution to the currently active drive mode (Idle, Forward, Spin). The active mode reads from `RobotState`, processes the logic, and issues commands directly to the `RobotHardware` components.
+| Subsystem | Hardware | Interface / Pins | Notes |
+| :--- | :--- | :--- | :--- |
+| **MCU** | ESP32-S3-WROOM-1 | Dual-core 240 MHz, 16 MB Flash, 8 MB PSRAM | Native USB CDC, RMT TX/RX, SPI, Wi-Fi (OTA only) |
+| **Accelerometers** | 2× H3LIS331DLTR | SPI (`SCK=12`, `MISO=13`, `MOSI=11`, `CS1=9`, `CS2=10`) + `INT1` (`5`, `7`) | ±200 g range, 1000 Hz ODR, BDU enabled |
+| **ESCs / Motors** | 2× AM32 ESC (7 pole pairs) | Bidirectional DShot600 via RMT (`L=41`, `R=42`) | 4.7 kΩ pull-ups on PCB; reserved TLM pins (`15`, `16`) |
+| **Radio** | ExpressLRS / CRSF Receiver | UART1 (`RX=1`, `TX=2`) | Shared UART for RC channels and telemetry uplink |
+| **Visual UI** | Status LED + 10-LED WS2812B strip | `LED=14`, `LED_STRIP=17` (RMT) | Heading flash, status codes, spinning POV graphics |
+| **Power & Protection** | TLV75533PDBV (3.3 V LDO) | 5 V input from ESC BEC | Schottky, Zener, and PTC fuse protection; optional battery ADC divider on `GPIO4` |
 
 ---
 
-## Thread Safety & State Management
+## Repository Structure
 
-Building a highly modular framework requires strict guarantees that shared data can be accessed concurrently across multiple CPU cores without data races or tearing. 
+```text
+.
+├── assets/led-strip/       # Source PNG graphics for the POV LED strip
+├── edgetx/                 # EdgeTX Lua template, setup guide, and generated telemetry scripts
+├── include/                # Hardware interfaces (IMotor, IAccel, ...), ThreadSafe<T>, config.h
+├── lib/
+│   ├── Accel/              # H3LIS331DL SPI driver
+│   ├── IndicatorLED/       # Status LED indications, animations, and timed heading flash
+│   ├── Motor/              # AM32 Bidirectional DShot600 & EDT driver (RMT)
+│   ├── POVDisplay/         # WS2812B RMT driver, sector math, and generated image tables
+│   └── Radio/              # CRSF receiver parser and CRSF telemetry transmitter
+├── scripts/                # PlatformIO pre-build generators for EdgeTX Lua & POV images
+├── src/
+│   ├── Core/               # ModeHandler state machine and TelemetryManager
+│   ├── Modes/              # IdleMode, ForwardMode, SpinMode implementations
+│   ├── Utils/              # SignalProcessing, Kinematics, TelemetryUtils
+│   ├── OTA.cpp / OTA.h     # Wi-Fi SoftAP ArduinoOTA routine
+│   └── main.cpp            # Hardware initialization, ISRs, and FreeRTOS tasks
+└── platformio.ini          # PlatformIO project and build environments
+```
 
-### The `ThreadSafe<T>` Template
-To ensure data integrity without cluttering application logic with manual mutex locks, the `RobotState` utilizes a custom `ThreadSafe<T>` template wrapper. This wrapper provides:
-*   **Automatic Spinlocks:** Each variable within the state is independently protected by a hardware-level `portMUX_TYPE` spinlock.
-*   **Operator Overloading:** The template overloads the assignment (`=`) and casting operators, making the wrapped variables behave like standard C++ types in the application code.
-*   **Atomic Transactions:** Complex structures (like `AccelData`) are written and read in a single locked transaction, preventing the extraction of torn or inconsistent states.
+---
 
-When developing new libraries or extending the `RobotState`, developers must ensure that any new shared properties are wrapped in `ThreadSafe<T>`. However, inside the `main.cpp` or specific Drive Modes, developers interact with these variables naturally, as the locking mechanism is entirely abstracted away.
+## Build, Flash & OTA Updates
+
+### Prerequisites
+- [PlatformIO](https://platformio.org/) (CLI or VS Code extension)
+- Python 3 (used by the PlatformIO pre-build scripts in `scripts/`)
+
+The project builds on the `pioarduino/platform-espressif32` (`51.03.07`) Arduino platform. Every build automatically executes two pre-build scripts:
+1. `scripts/platformio_generate_telemetry.py` — regenerates EdgeTX telemetry Lua scripts in `edgetx/SCRIPTS/TELEMETRY/` from `TELEMETRY_FIELD_MAP`.
+2. `scripts/platformio_generate_led_strip_images.py` — regenerates compile-time POV RGB lookup tables in `lib/POVDisplay/GeneratedLEDStripImages.*` from `assets/led-strip/`.
+
+### PlatformIO Environments
+
+| Environment | Target | Upload Method | Description |
+| :--- | :--- | :--- | :--- |
+| **`esp32-s3-wroom`** *(default)* | ESP32-S3 (`16 MB` Flash, `8 MB` PSRAM) | USB CDC | Primary combat robot build and USB upload |
+| **`esp32-s3-wroom-ota`** | ESP32-S3 (`16 MB` Flash, `8 MB` PSRAM) | `espota` (`192.168.4.1`) | Wireless OTA upload to the ESP32-S3 SoftAP |
+| **`esp32-c3-supermini`** | ESP32-C3 (single-core) | USB CDC | Alternative compact ESP32-C3 target |
+| **`esp32-c3-supermini-ota`** | ESP32-C3 (single-core) | `espota` (`192.168.4.1`) | Wireless OTA upload to the ESP32-C3 SoftAP |
+
+### USB Build, Flash & Monitor
+
+```bash
+# Build default environment (esp32-s3-wroom)
+pio run
+
+# Build and upload over USB
+pio run -t upload
+
+# Open serial monitor (115200 baud)
+pio device monitor
+```
+
+### Wi-Fi OTA Updates
+Wi-Fi remains disabled (`WIFI_OFF`) during normal operation to avoid radio interference and current spikes. The OTA routine (`src/OTA.h`, `src/OTA.cpp`) uses `enterOtaMode(OTACallbacks)` to report `OTAStatus` transitions (`Starting`, `Waiting`, `Connected`, `Updating`, `Finished`, `Error`) to the LEDs and exit cleanly on demand.
+
+To flash firmware wirelessly:
+1. Disarm the robot into **Idle** mode (`leftSwitch` OFF).
+2. Engage the **Left Shoulder Switch** (`CH12`). The robot starts an isolated Wi-Fi SoftAP (`8.5 dBm` TX power, sleep disabled) and launches `ArduinoOTA`:
+   - **SSID:** `MELTY-OTA`
+   - **Password:** `heslo_pro_ota`
+   - **Hostname:** `meltybrain-ota`
+   - **IP Address:** `192.168.4.1`
+3. Connect your computer to the `MELTY-OTA` network. The status LED transitions from `OTA_Waiting` to `OTA_Connected`.
+4. Upload the firmware using the dedicated OTA environment:
+   ```bash
+   pio run -e esp32-s3-wroom-ota -t upload
+   ```
+5. Release the **Left Shoulder Switch** (or turn off the transmitter) to exit OTA mode. The `shouldExit` callback triggers `ESP.restart()` and the robot boots back into normal operation.
+
+---
+
+## System Architecture & Thread Safety
+
+The firmware uses a state-driven, interface-abstracted architecture built around `RobotCore`, separating shared state from hardware access:
+
+- **`RobotState`:** Stores thread-safe runtime data (timestamps, RC connection state, drive mode, dual accelerometer readings, ESC eRPM and voltage).
+- **`RobotHardware`:** Holds abstract interface pointers (`IMotor`, `IEscFeedback`, `IAccel`, `IReceiver`, `ITelemetryLink`, `IndicatorLED`, `POVDisplay`) defined in `include/`.
+- **State Machine (`src/Core/ModeHandler`):** Maps switch states to `DriveModeType` (`Idle`, `Forward`, `Spin`), manages mode transitions, calls `init()` on mode entry, and delegates cyclic execution to the active `IRobotMode::execute(RobotCore&, const ReceiverInput&)`.
+- **Utilities (`src/Utils/`):** Encapsulates RC normalization (`SignalProcessing`), rotational math (`Kinematics`), and CRSF packet packing (`TelemetryUtils`).
+
+### `ThreadSafe<T>` Wrapper
+All shared fields inside `RobotState` are wrapped in `ThreadSafe<T>` (`include/ThreadSafe.h`):
+- Protects each variable with a dedicated FreeRTOS hardware spinlock (`portMUX_TYPE`).
+- Overloads assignment and conversion operators for transparent read/write access in application code.
+- Guarantees atomic transactions for multi-byte structures such as `AccelData`, preventing data tearing across CPU cores without RTOS context-switch overhead.
+
+---
+
+## FreeRTOS Threading & Timing
+
+The workload is distributed across four FreeRTOS tasks pinned to the two ESP32-S3 cores:
+
+| Task | Core | Priority | Stack | Execution Model / Rate | Responsibility |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **`Accel_Task`** | 1 | 4 (Highest) | 4096 B | Dual `RISING` ISR + 800 µs rate limiter (~1000 Hz) + 5 ms timeout | Reads both H3LIS331DL sensors over SPI, updates `RobotState`, and wakes `ControlLoop`. |
+| **`ControlLoop`** | 0 | 3 | 8192 B | Event-driven via task notification (~1000 Hz) | Reads receiver snapshot and ESC feedback, runs `ModeHandler` and active drive mode, checks failsafe/OTA, dispatches telemetry. |
+| **`CRSF_RX`** | 0 | 2 | 4096 B | Periodic (`TASK_RECEIVER_HZ = 500 Hz`) | Polls UART1 and decodes incoming CRSF frames. |
+| **`LED_Control`** | 1 | 2 | 2048 B | Periodic (`TASK_LED_HZ = 1000 Hz`) | Updates status LED patterns/flashes and WS2812B POV display frames. |
+
+### Dual-Accelerometer Redundancy & Rate Limiting
+Both H3LIS331DL accelerometers generate independent 1000 Hz Data-Ready interrupts (`accel1_isr`, `accel2_isr`). Because each sensor uses an independent internal oscillator, triggering reads on every edge would run the control loop at ~2000 Hz with half-stale data. `Accel_Task` accepts notifications from **either** sensor while enforcing an `800 µs` minimum interval between SPI reads:
+- Under normal operation, both sensors are read together at ~1000 Hz.
+- If one accelerometer or interrupt line fails during combat, the remaining sensor continues driving the loop at 1000 Hz.
+- If both interrupts fail, the `5 ms` notification timeout ensures the control loop never deadlocks.
 
 ---
 
 ## Custom Libraries (`lib/`)
 
-Hardware peripherals are isolated into dedicated, reusable libraries, ensuring a clean separation of concerns from the main application logic.
-
-### 1. `Motor` (DShot ESC Controller)
-Handles bidirectional motor control using the digital DShot protocol via the ESP32 RMT (Remote Control) peripheral.
-*   **`init()` & `arm()`**: Configures the RMT channel and transmits the 3D Mode initialization sequence.
-*   **`setSpeed(speed, currentMs)`**: Converts a target speed into a valid DShot packet. Natively implements a **Direction Change Guard**: sudden directional reversals force the output to zero for a safety threshold to prevent mechanical gearbox failure.
-
-### 2. `IMU` (H3LIS331DL Accelerometer)
-Manages high-g accelerometer data acquisition over the SPI bus. Each instance stores its own calibration offsets.
-*   **`init()`**: Verifies the sensor ID and writes initial configurations to the control registers.
-*   **`readData(IMUData& dataOut)`**: Reads all 6 coordinate registers in a single SPI transaction, applies calibration, and outputs floating-point acceleration in m/s².
-
-### 3. `Receiver` (CRSF Protocol)
-An isolated driver for parsing the ExpressLRS / Crossfire serial protocol via UART.
-*   **`connect()` & `update()`**: Initializes the UART, reads the buffer, identifies frame boundaries, validates CRC8, and decodes RC channels/link statistics natively.
-*   **`getChannelsSnapshot()`**: Returns one coherent, thread-safe snapshot of all channel pulse widths (988–2012 µs) without mixing values from different CRSF frames.
-*   **`onDisconnect(callback)`**: Registers a safety callback executed immediately upon signal loss.
-
-### 4. `LEDHandler` (Status, Flash, and POV UI)
-Manages the visual feedback of the robot using a priority-based status LED and an independent WS2812B strip.
-*   **`setIndication(LEDIndication)`**: Sets the persistent status of the robot (e.g., `Idle`, `Forward`, `HardwareError`).
-*   **`setStripMode(LEDStripMode)`**: Selects static effects or angle-integrated spinning output.
-*   **`setAngularVelocity(radiansPerSecond)`**: Supplies the last signed angular velocity used by the spinning display.
-
-### Receiver Input Mapping
-
-Receiver channels are declared in `include/config.h` through `RECEIVER_INPUT_MAP`[span_0](start_span)[span_0](end_span).
-Sticks and potentiometers are normalized to `-1000..1000`, while three-position
-switches produce `-1 / 0 / 1` and six-position switches produce `0..5`[span_1](start_span)[span_1](end_span). Sticks
-apply the configured center deadzone; potentiometers do not[span_2](start_span)[span_2](end_span). Six-position switch
-values are selected by the midpoint between six equally spaced RC positions[span_3](start_span)[span_3](end_span).
-
-| Channel | Input | Use |
-| :--- | :--- | :--- |
-| CH1 | Horizontal sticks | Current left/right placeholder mapping[span_4](start_span)[span_4](end_span) |
-| CH2 | Vertical sticks | Current left/right placeholder mapping[span_5](start_span)[span_5](end_span) |
-| CH5 | Two-position switches | Current left/right placeholder mapping; left arms[span_6](start_span)[span_6](end_span) |
-| CH6 | Potentiometers | Current left/right placeholder mapping (`-1000..1000`)[span_7](start_span)[span_7](end_span) |
-| CH7 | Left three-position switch | Power expo selection (`1 / 3 / 5`)[span_8](start_span)[span_8](end_span) |
-| CH8 | Right three-position switch | Mode and steering expo selection[span_9](start_span)[span_9](end_span) |
-| CH14 | Six-position switch | Spin-mode POV selection (`Off`, test pattern, or user images 1–4)[span_10](start_span)[span_10](end_span) |
-
-The processed `ReceiverInput` is passed explicitly to each drive mode's `execute`
-method[span_11](start_span)[span_11](end_span). Forward mode converts its signed potentiometer inputs to `0..1000` expo
-amounts locally[span_12](start_span)[span_12](end_span).
-
-In Spin mode, the left vertical stick controls spin power and the left
-potentiometer selects the IMU radius[span_13](start_span)[span_13](end_span). The right vertical stick controls
-translation amplitude[span_14](start_span)[span_14](end_span). The right potentiometer sets a constant heading offset,
-mapping its full range to `-π..+π`[span_15](start_span)[span_15](end_span). Holding the right horizontal stick continuously
-changes a separate variable heading offset at up to one revolution per second;
-that offset remains fixed when the stick is released[span_16](start_span)[span_16](end_span). The variable offset drives
-motor translation. The right potentiometer shifts only the directional LED flash so it can be aligned with the resulting motion.
+- **`Accel` (`H3LIS331DL`):** Configures the high-g accelerometers for ±200 g full scale, 1000 Hz ODR, Block Data Update (BDU), and Data-Ready output on `INT1`. Performs single-transaction 6-byte SPI reads, applies per-axis calibration offsets from `include/config.h`, and outputs acceleration in m/s².
+- **`Motor` (`AM32Motor`):** Implements Bidirectional DShot600 over the ESP32-S3 RMT TX/RX peripherals in open-drain mode. Automatically handles arming and 3D mode activation, enforces a `150 ms` zero-hold **Direction Change Guard** before reversing rotation, and decodes GCR/CRC-validated Extended DShot Telemetry (EDT) for eRPM, battery voltage, MCU temperature, and current.
+- **`Radio` (`CRSFReceiver`, `CRSFTelemetryLink`):** Parses CRSF frames over a shared `HardwareSerial` port with CRC8 validation, provides coherent thread-safe channel snapshots (`988–2012 µs`), triggers an immediate failsafe callback on link loss, and transmits custom telemetry frames back to the transmitter.
+- **`IndicatorLED`:** Drives the discrete status LED with priority-based one-shot animations, persistent mode/error indications, and spinlock-protected microsecond flash scheduling for heading indication in Spin mode.
+- **`POVDisplay`:** Drives the 10-pixel WS2812B strip via RMT (`LEDStripMath` + `GeneratedLEDStripImages`), supporting both static boot/failsafe animations and angle-integrated spinning graphics.
 
 ---
 
-## Core Application Logic (`src/`)
+## Controls & Drive Modes
 
-The application-specific logic is encapsulated in the `src/` directory, maintaining a clutter-free `main.cpp`.
+### Receiver Input Mapping
+Channel assignments are defined once via `RECEIVER_INPUT_MAP` in `include/config.h` and normalized by `SignalProcessing`:
+- **Sticks:** Normalized to `-1000..1000` with a `±20 µs` center deadband (`1500 µs` center, `988–2012 µs` range).
+- **Potentiometers:** Normalized to `-1000..1000` without deadband.
+- **Two-state switches:** Boolean (`>= 1500 µs` is `true`).
+- **Three-state switches:** `-1` (`<= 1300 µs`), `0`, or `1` (`>= 1700 µs`).
+- **Six-state switch:** Discrete index `0..5` mapped across equally spaced midpoints.
 
-### 1. `ModeHandler` and `Modes/` (State Machine)
-The logical core of the robot utilizing polymorphism to manage diverse driving behaviors without conditional clutter.
-*   **`IRobotMode::execute(RobotCore& robot, const ReceiverInput& input)`**: An abstract interface implemented by specific classes (`IdleMode`, `ForwardMode`, `SpinMode`) located in the `src/Modes/` directory. Each mode receives the current controls explicitly and drives the components via `robot.hw`.
-*   **`ModeHandler::update(RobotCore& robot)`**: Safely manages state transitions and invokes the active mode's logic.
-*   **`TelemetryManager::shouldSendTelemetry(...)`**: Checks the 500 ms schedule and records immediate mode-change requests.
+| Channel | Config Field | Input Type | Function |
+| :---: | :--- | :--- | :--- |
+| **CH1** | `rightStickHorizontal` | Stick | Forward: steering / Spin: variable heading offset rate |
+| **CH2** | `rightStickVertical` | Stick | Forward: throttle / Spin: translation amplitude |
+| **CH3** | `leftStickVertical` | Stick | Spin: rotational throttle (spin power) |
+| **CH4** | `leftStickHorizontal` | Stick | Mapped auxiliary stick input |
+| **CH5** | `leftSwitch` | 2-pos Switch | Master Arm (`OFF` = Idle, `ON` = Armed) |
+| **CH6** | `left3StateSwitch` | 3-pos Switch | Forward: power expo curve (`1 / 3 / 5`) |
+| **CH7** | `right3StateSwitch` | 3-pos Switch | Forward: steering expo curve |
+| **CH8** | `rightSwitch` | 2-pos Switch | Armed mode select (`ON` = Forward, `OFF` = Spin) |
+| **CH9** | `leftPot` | Potentiometer | Forward: power expo amount / Spin: IMU radius tuning |
+| **CH10** | `rightPot` | Potentiometer | Forward: steering expo amount / Spin: LED heading offset (`-π..+π`) |
+| **CH11** | `sixStateSwitch` | 6-pos Switch | Spin: POV display image (`0` = Off, `1` = test pattern, `2..5` = images 1–4) |
+| **CH12** | `leftShoulderSwitch` | 2-pos Switch | Hold in `Idle` mode to enter Wi-Fi OTA |
 
-### 2. `SignalProcessing` (Application Math)
-A local namespace dedicated to math operations specific to this robot's RC configuration.
-*   **`processReceiverInput(rawInput)`**: Applies the compile-time mapping and converts all configured channels into a strongly typed `ReceiverInput`.
+### Drive Modes
+- **Idle Mode (`leftSwitch = OFF`):** Motors are stopped. Toggling `leftShoulderSwitch` enters Wi-Fi OTA mode.
+- **Forward Mode (`leftSwitch = ON`, `rightSwitch = ON`):** Standard differential drive with locally scaled potentiometer expo (`0..1000`) and turn limits (`FORWARD_MAX_MOVING_TURN_PERCENT = 40`, `FORWARD_MAX_STANDING_TURN_POWER = 50`).
+- **Spin Mode (`leftSwitch = ON`, `rightSwitch = OFF`):** Melty Brain rotational translation using exclusively the dual accelerometers for angular velocity and heading estimation.
+  - `leftStickVertical` controls spin power; `leftPot` adjusts the effective IMU radius.
+  - `rightStickVertical` controls translation amplitude.
+  - `rightStickHorizontal` continuously rotates the variable translation heading offset at up to 1 revolution per second; the offset persists when the stick is released.
+  - `rightPot` applies a constant heading offset (`-π..+π`) exclusively to the directional LED flash to align the visual indicator with the translation vector.
 
 ---
 
 ## EdgeTX Telemetry
 
-Telemetry fields and their wire types are declared once through
-`TELEMETRY_FIELD_MAP` in `include/config.h`[span_18](start_span)[span_18](end_span). The current schema sends the active
-mode, signed Spin-mode RPM, and the latest XYZ output from both high-g
-accelerometers every 500 ms[span_19](start_span)[span_19](end_span). Acceleration values are transmitted directly as
-floating-point m/s²[span_20](start_span)[span_20](end_span). A mode change forces an immediate packet, and fields not
-populated by the active mode are marked invalid[span_21](start_span)[span_21](end_span).
+Telemetry fields and wire types are declared centrally via `TELEMETRY_FIELD_MAP` in `include/config.h`. Data is transmitted inside CRSF frame type `0x80` using private payload subtype `0xF3` (do not enable simultaneously with ArduPilot/Yaapu passthrough telemetry).
 
-Every PlatformIO build regenerates self-contained graph, formatted-values, and
-raw-table EdgeTX screen scripts from the same field map[span_22](start_span)[span_22](end_span).
-It can also be generated manually with
-`python3 scripts/generate_telemetry_lua.py`[span_23](start_span)[span_23](end_span).
+- **Update rate:** Every `500 ms` (`TELEMETRY_INTERVAL_MS`), plus immediate transmission on drive mode transitions.
+- **Current payload fields:** `mode` (`uint8_t`), `rpm` (`float`), `accel1X/Y/Z` (`float`, m/s²), `accel2X/Y/Z` (`float`, m/s²), `escLeftRpm` (`int32_t`), `escLeftVolts` (`float`), `escRightRpm` (`int32_t`), `escRightVolts` (`float`).
+- **Generated Lua screens:** `scripts/generate_telemetry_lua.py` produces `BBGRPH.lua` (RPM & acceleration graphs), `BBVALS.lua` (formatted dashboard), and `BBRAW.lua` (paginated raw table) for 128×64 EdgeTX radios.
 
-Install and model-setup instructions for the RadioMaster Boxer are in
-[`edgetx/README.md`](edgetx/README.md)[span_24](start_span)[span_24](end_span). The generated screen scripts are
-`BBGRPH.lua`, `BBVALS.lua`, and `BBRAW.lua`[span_25](start_span)[span_25](end_span).
+Installation and RadioMaster Boxer setup instructions are documented in [`edgetx/README.md`](edgetx/README.md).
 
 ---
 
-## Visual Feedback (LED UI & POV)
+## Visual Feedback (Status LED & POV Strip)
 
-The robot utilizes a time-modulo based visual language to communicate its current state and urgent events, coupled with an advanced POV display.
-
-### Persistent Indications (Base States)
-These states represent the current operating mode or health of the robot.
-
-| State | Visual Pattern | Description |
+### Status LED — One-Shot Animations (High Priority)
+| Animation | Duration | Pattern |
 | :--- | :--- | :--- |
-| **Idle** | Heartbeat | A repeating 2000 ms cycle featuring a double-blink "heartbeat" effect[span_26](start_span)[span_26](end_span). |
-| **Forward** | Solid Light | Continuous solid light indicating forward drive mode[span_27](start_span)[span_27](end_span). |
-| **Spin** | Directional Flash | Flashes when the estimated heading reaches zero[span_28](start_span)[span_28](end_span). |
-| **Failsafe** | Slow Blink (2 Hz) | 250 ms ON, 250 ms OFF loop warning of RC link loss[span_29](start_span)[span_29](end_span). |
-| **Hardware Error** | Rapid Strobe (15 Hz) | Fast terminal error warning (30 ms ON, 30 ms OFF)[span_30](start_span)[span_30](end_span). |
+| **`Bootup`** | 2000 ms | 4 Hz flash (125 ms ON / 125 ms OFF) |
+| **`ModeChanged`** | 500 ms | 10 Hz fast flash (50 ms ON / 50 ms OFF) |
+| **`ErrorAlert`** | 3000 ms | 5 Hz flash (100 ms ON / 100 ms OFF) |
+| **`TelemetrySent`** | 100 ms | Single 50 ms pulse |
 
-### POV LED Strip (Hardware RMT)
+### Status LED — Persistent Indications
+| State | Pattern | Meaning |
+| :--- | :--- | :--- |
+| **`Idle`** | Heartbeat (2× 100 ms blinks / 2 s) | Disarmed, ready |
+| **`Forward`** | Solid ON | Armed in Forward drive mode |
+| **`Spin`** | Dynamic heading flash | Flashes at target heading angle |
+| **`Failsafe`** | 2 Hz blink (250 ms ON / 250 ms OFF) | RC link lost |
+| **`HardwareError`** | ~16 Hz strobe (30 ms ON / 30 ms OFF) | Fatal hardware initialization failure |
+| **`LowBattery`** | 2× 100 ms blinks / 1 s | Low battery warning |
+| **`OTA_Waiting`** | 3× 100 ms blinks / 2 s | OTA AP active, waiting for Wi-Fi client |
+| **`OTA_Connected`** | 3× 100 ms blinks + 800 ms pulse / 2 s | Client connected to `MELTY-OTA` |
+| **`OTA_Updating`** | 10 Hz strobe (50 ms ON / 50 ms OFF) | Firmware flash write in progress |
 
-The 10-pixel WS2812B strip is configured in `include/config.h` and runs along one radius, with pixel 0 at the outer edge. The ESP32-S3 RMT peripheral sends GRB data without software timing loops. Set `USE_LED_STRIP` to `false` to disable updates.
-
-Spin mode uses 96 angular sectors. Inner pixels reuse colors pre-blended across progressively wider sector groups, as configured by `LED_STRIP_SECTOR_DIVISORS`. The first frame clears all ten pixels. Later frames send only the shortest outer-first prefix containing every changed pixel; unchanged frames are skipped. The refresh rate is capped at 1200 Hz.
-
-Source images live in `assets/led-strip/`. Each PlatformIO build runs `python3 scripts/generate_led_strip_images.py` to produce compile-time RGB arrays with bilinear and angular sampling. A built-in test pattern is always generated, and up to four user images are assigned alphabetically to six-position switch positions 3–6.
-
----
-
-## FreeRTOS Threading Structure
-
-The firmware distributes the workload across three independent tasks, heavily utilizing the asymmetric dual-core architecture of the **ESP32-S3**:
-
-1. **`ControlLoop` (Core 0)**
-    *   **Priority:** High (3)
-    *   **Frequency:** 200 Hz (5 ms period)
-    *   **Role:** Reads inputs (`Receiver`, `IMU`), updates the thread-safe `RobotState`, invokes the active mode, and generates motor output. It is pinned to Core 0 (PRO_CPU) alongside the Wi-Fi stack.
-
-2. **`CRSF_RX` (Core 0)**
-    *   **Priority:** Medium (2)
-    *   **Frequency:** 500 Hz (2 ms period)
-    *   **Role:** Continuously polls the UART buffer to parse incoming CRSF frames.
-
-3. **`LED_Control` (Core 1)**
-    *   **Priority:** Low (1)
-    *   **Frequency:** Variable (up to 500 Hz)
-    *   **Role:** Evaluates animations, status indications, and one-shot directional flashes. Pinned to Core 1 (APP_CPU), completely isolating it from the critical drive mechanics.
+### POV LED Strip (WS2812B via RMT)
+- **Geometry:** 10 LEDs (`LED_STRIP_LED_COUNT = 10`) mounted along one radius with pixel `0` at the outer edge, brightness `32`, disabled via `USE_LED_STRIP = false`.
+- **Angular rendering:** 96 sectors (`LED_STRIP_SECTOR_COUNT = 96`) with radial sector divisors `{1, 1, 1, 1, 2, 2, 4, 4, 8, 16}` so inner pixels reuse pre-blended colors over wider arcs.
+- **Optimization:** Refresh rate is capped at `1200 Hz`. After the initial full clear, only the shortest outer-first prefix containing changed pixels is transmitted, and unchanged frames are skipped.
+- **Custom graphics:** Place PNG images in `assets/led-strip/` (currently `heart.png`, `rotorama.png`, `skull.png`, `star.png`). They are compiled automatically during build via `scripts/generate_led_strip_images.py` and assigned alphabetically to six-position switch slots 3–6 (with a built-in test pattern on slot 2). Use `scripts/preview_led_strip_image.py` to preview output offline; see [`assets/led-strip/README.md`](assets/led-strip/README.md) for guidelines.
 
 ---
 
-## Safety and Failsafes
+## Safety & Failsafes
 
-Safety is strictly integrated into the boot sequence and the operational loop:
-
-*   **Startup Verification:** During `setup()`, the system evaluates the boolean return values of all hardware `init()` routines. If critical hardware fails to initialize, the robot enters an infinite lock-state, triggering a continuous LED error sequence (`HardwareError`).
-*   **Hardware Failsafe:** The CRSF receiver continuously monitors the incoming telemetry frames. Upon a timeout (signal loss), a thread-safe callback is executed, forcing the `ModeHandler` into `IdleMode` and setting motor speeds to a strict zero.
+- **Startup Self-Test:** `setup()` verifies initialization of both ESC drivers and both H3LIS331DL accelerometers. Any failure locks the robot in an infinite `HardwareError` LED state before tasks or motor outputs start.
+- **CRSF Link Failsafe:** On radio signal loss, `CRSFReceiver` invokes `onFailsafe()`, immediately forcing `requestedMode` to `DriveModeType::Idle`, stopping both motors, and displaying failsafe patterns on both LEDs.
+- **Motor Direction Change Guard:** `AM32Motor` enforces a `150 ms` stop hold before permitting reversal between forward and reverse DShot commands.
+- **Dual-Sensor & Timeout Resilience:** Loss of one accelerometer interrupt preserves 1000 Hz operation; loss of both falls back to the `5 ms` RTOS wait timeout so control and failsafe logic never deadlock.
+- **Safe OTA Entry & Exit:** OTA mode can only be entered while disarmed (`Idle`). Releasing the OTA switch or losing RC connection triggers an automatic `ESP.restart()`.
