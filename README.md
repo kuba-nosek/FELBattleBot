@@ -2,7 +2,7 @@
 
 Modular, real-time FreeRTOS firmware for a 150 g Antweight differential-drive **Melty Brain** combat robot built around a custom **ESP32-S3-WROOM-1** PCB. The firmware integrates Bidirectional DShot600 motor control with Extended DShot Telemetry (EDT), dual high-g SPI accelerometers, ExpressLRS/CRSF radio control with custom EdgeTX telemetry, a hardware-timed WS2812B POV LED strip, and Wi-Fi Over-The-Air (OTA) updates.
 
-**Author:** Jakub Nosek (CTU FEE Prague)
+**Author:** Overengineered - FEL CTU
 
 ## Table of Contents
 - [Hardware Architecture](#hardware-architecture)
