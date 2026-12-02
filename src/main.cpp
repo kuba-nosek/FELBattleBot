@@ -175,19 +175,6 @@ void mainThread(void* pvParameters) {
         if(telemetryManager.shouldSendTelemetry(robot, modeChanged)) {
             telemetryManager.sendTelemetry(robot, *currentMode); 
         }
-
-        // --- DOCASNA DIAGNOSTIKA EDT ---
-        if (robot.state.currentMs - lastDebugPrintMs >= 1000) {
-            lastDebugPrintMs = robot.state.currentMs;
-            Serial.printf(
-                "L[ok:%d edt:%d typ:0x%02X rpm:%ld T:%.0f V:%.2f A:%.1f] | R[ok:%d edt:%d typ:0x%02X rpm:%ld T:%.0f V:%.2f A:%.1f]\n",
-                motorLeft.isFeedbackValid(), motorLeft.isEdtSeen(), motorLeft.getLastEdtType(),
-                (long)motorLeft.getRpm(), motorLeft.getTemperature(), motorLeft.getVoltage(), motorLeft.getCurrent(),
-                motorRight.isFeedbackValid(), motorRight.isEdtSeen(), motorRight.getLastEdtType(),
-                (long)motorRight.getRpm(), motorRight.getTemperature(), motorRight.getVoltage(), motorRight.getCurrent()
-            );
-        }
-        // -------------------------------
     }
 }
 

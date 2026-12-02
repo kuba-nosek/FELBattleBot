@@ -14,6 +14,13 @@ namespace TelemetryUtils {
         data.accel2X = a2.xMps2;
         data.accel2Y = a2.yMps2;
         data.accel2Z = a2.zMps2;
+
+        data.escLeftRpm = robot.state.escLeftRpm;
+        data.escRightRpm = robot.state.escRightRpm;
+        data.escLeftVolts = robot.state.escLeftVolts;
+        data.escRightVolts = robot.state.escRightVolts;
     }
+
+
 
 } // namespace TelemetryUtils
