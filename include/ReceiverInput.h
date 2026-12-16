@@ -1,3 +1,8 @@
+/**
+ * @file ReceiverInput.h
+ * @brief Strongly typed normalized RC input structure generated from RECEIVER_INPUT_MAP.
+ */
+
 #pragma once
 
 #include "IReceiver.h"
@@ -12,6 +17,13 @@
 #define RECEIVER_FIELD_TYPE_SixStateSwitch uint8_t
 #define RECEIVER_DECLARE_FIELD(name, type, channel) RECEIVER_FIELD_TYPE_##type name{};
 
+/**
+ * @struct ReceiverInput
+ * @brief Normalized transmitter controls generated at compile time from RECEIVER_INPUT_MAP in config.h.
+ *
+ * Sticks and potentiometers map to int16_t (-1000..1000), 2-state switches to bool,
+ * 3-state switches to int8_t (-1, 0, 1), and 6-state switches to uint8_t (0..5).
+ */
 struct ReceiverInput {
     RECEIVER_INPUT_MAP(RECEIVER_DECLARE_FIELD)
 };
