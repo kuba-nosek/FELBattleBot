@@ -1,19 +1,28 @@
+/**
+ * @file CRSFReceiver.cpp
+ * @brief Implementation of the CRSFReceiver UART parser.
+ */
+
 #include "CRSFReceiver.h"
 #include <Arduino.h>
 
 namespace {
-// Smazáno: HardwareSerial crsfSerial(1);
+constexpr uint32_t CRSF_BAUD_RATE = 420000;        ///< Standard CRSF UART baud rate.
+constexpr uint32_t CRSF_FAILSAFE_TIMEOUT_MS = 500; ///< Timeout (ms) before declaring link loss.
 
-constexpr uint32_t CRSF_BAUD_RATE = 420000;
-constexpr uint32_t CRSF_FAILSAFE_TIMEOUT_MS = 500;
+constexpr uint8_t CRSF_FLIGHT_CONTROLLER_ADDRESS = 0xC8; ///< CRSF flight controller sync address.
+constexpr uint8_t CRSF_RECEIVER_ADDRESS = 0xEC;          ///< CRSF receiver sync address.
+constexpr uint8_t CRSF_TRANSMITTER_ADDRESS = 0xEE;       ///< CRSF transmitter sync address.
+constexpr uint8_t RC_CHANNELS_PACKED = 0x16;             ///< Frame type for 16 packed 11-bit RC channels.
+constexpr uint8_t LINK_STATISTICS = 0x14;                ///< Frame type for link quality and RSSI telemetry.
+constexpr uint8_t FLIGHT_MODE_FRAME_TYPE = 0x21;         ///< Frame type for flight mode strings.
 
-constexpr uint8_t CRSF_FLIGHT_CONTROLLER_ADDRESS = 0xC8;
-constexpr uint8_t CRSF_RECEIVER_ADDRESS = 0xEC;
-constexpr uint8_t CRSF_TRANSMITTER_ADDRESS = 0xEE;
-constexpr uint8_t RC_CHANNELS_PACKED = 0x16;
-constexpr uint8_t LINK_STATISTICS = 0x14;
-constexpr uint8_t FLIGHT_MODE_FRAME_TYPE = 0x21;
-
+/**
+ * @brief Checks whether a byte matches a recognized CRSF sync/device address.
+ *
+ * @param address Candidate first byte of a CRSF frame.
+ * @return true if the address is valid, false otherwise.
+ */
 bool isValidAddress(uint8_t address) {
     if(address == CRSF_FLIGHT_CONTROLLER_ADDRESS) return true;
     if(address == CRSF_RECEIVER_ADDRESS) return true;
@@ -21,6 +30,13 @@ bool isValidAddress(uint8_t address) {
     return false;
 }
 
+/**
+ * @brief Computes an 8-bit CRC using the DVB-S2 polynomial (0xD5).
+ *
+ * @param data Pointer to the frame bytes starting at the frame type field.
+ * @param length Number of bytes to include in the checksum.
+ * @return Computed CRC8 value.
+ */
 uint8_t crc8(const uint8_t* data, size_t length) {
     uint8_t crc = 0;
     for(size_t i = 0; i < length; ++i) {
@@ -32,6 +48,12 @@ uint8_t crc8(const uint8_t* data, size_t length) {
     return crc;
 }
 
+/**
+ * @brief Converts a raw 11-bit CRSF channel value (172..1811) to microseconds (988..2012).
+ *
+ * @param raw 11-bit unsigned CRSF channel count.
+ * @return Clamped RC pulse width in microseconds.
+ */
 uint16_t rawToMicroseconds(const uint16_t raw) {
     int32_t scaled = 988 + (static_cast<int32_t>(raw) - 172) * 1024 / 1639;
     if(scaled < 988) return 988;
@@ -46,7 +68,7 @@ CRSFReceiver::CRSFReceiver(HardwareSerial& serial, uint8_t rxPin, uint8_t txPin)
     _position = 0;
     _expectedSize = 0;
     for(size_t i = 0; i < ReceiverChannels::COUNT; ++i) {
-        _channels[i] = 1500; 
+        _channels[i] = 1500;
     }
 }
 
@@ -88,7 +110,7 @@ void CRSFReceiver::update() {
     if(_connected && (millis() - _lastValidFrameMs > CRSF_FAILSAFE_TIMEOUT_MS)) {
         _connected = false;
         if(_disconnectCallback != nullptr) {
-            _disconnectCallback(); 
+            _disconnectCallback();
         }
     }
 }
@@ -103,7 +125,7 @@ void CRSFReceiver::processByte(uint8_t byte) {
 
     if(_position == 1) {
         if(byte < 2 || byte > 62) {
-            _position = 0; 
+            _position = 0;
             processByte(byte);
             return;
         }

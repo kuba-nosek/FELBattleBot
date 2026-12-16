@@ -1,16 +1,43 @@
+/**
+ * @file IndicatorLED.cpp
+ * @brief Implementation of the IndicatorLED status and flash controller.
+ */
+
 #include "IndicatorLED.h"
 
 #include <Arduino.h>
 
 namespace {
+/**
+ * @brief Checks whether a wrap-safe 32-bit microsecond timestamp has reached a deadline.
+ *
+ * @param currentUs Current micros() timestamp.
+ * @param deadlineUs Target deadline timestamp.
+ * @return true if currentUs is at or past deadlineUs.
+ */
 bool hasReached(uint32_t currentUs, uint32_t deadlineUs) {
     return static_cast<int32_t>(currentUs - deadlineUs) >= 0;
 }
 
+/**
+ * @brief Performs wrap-safe comparison to check if one microsecond timestamp precedes another.
+ *
+ * @param firstUs First timestamp.
+ * @param secondUs Second timestamp.
+ * @return true if firstUs is earlier than secondUs.
+ */
 bool isEarlier(uint32_t firstUs, uint32_t secondUs) {
     return static_cast<int32_t>(firstUs - secondUs) < 0;
 }
 
+/**
+ * @brief Validates flash timing parameters against 32-bit signed wrap-around limits.
+ *
+ * @param startTimeFromNowUs Delay before flash start in microseconds.
+ * @param flashDurationUs Flash duration in microseconds.
+ * @param minimumTimeBetweenFlashesUs Minimum gap between flashes in microseconds.
+ * @return true if all parameters are valid and safe for signed wrap arithmetic.
+ */
 bool isFlashValid(uint32_t startTimeFromNowUs, uint32_t flashDurationUs, uint32_t minimumTimeBetweenFlashesUs) {
     if(flashDurationUs == 0) return false;
     if(startTimeFromNowUs > INT32_MAX) return false;

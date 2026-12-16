@@ -1,21 +1,27 @@
+/**
+ * @file AM32Motor.cpp
+ * @brief Implementation of the AM32 Bidirectional DShot600 and EDT motor driver.
+ */
+
 #include "AM32Motor.h"
 #include <driver/gpio.h>
 #include <esp_timer.h>
 
 namespace {
-    constexpr uint32_t RMT_RES_HZ = 80000000;
-    constexpr size_t RMT_MEM = 48;
-    constexpr uint32_t BITRATE_DSHOT600 = 600000;
-    constexpr int64_t ARM_HOLD_US = 1200000;
-    constexpr uint32_t DIRECTION_CHANGE_STOP_MS = 150;
+constexpr uint32_t RMT_RES_HZ = 80000000;      ///< RMT peripheral clock resolution in Hz (80 MHz).
+constexpr size_t RMT_MEM = 48;                 ///< RMT symbol memory block size per channel.
+constexpr uint32_t BITRATE_DSHOT600 = 600000;  ///< DShot600 bitrate in bits per second.
+constexpr int64_t ARM_HOLD_US = 1200000;       ///< Reference arming hold constant in microseconds.
+constexpr uint32_t DIRECTION_CHANGE_STOP_MS = 150; ///< Minimum zero-throttle hold (ms) before reversing direction.
 
-    const uint8_t kGcrToNibble[32] = {
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 
-        0xFF, 0x09, 0x0A, 0x0B, 0xFF, 0x0D, 0x0E, 0x0F, 
-        0xFF, 0xFF, 0x02, 0x03, 0xFF, 0x05, 0x06, 0x07, 
-        0xFF, 0x00, 0x08, 0x01, 0xFF, 0x04, 0x0C, 0xFF, 
-    };
-}
+/// Lookup table mapping 5-bit GCR telemetry symbols to 4-bit nibbles (0xFF = invalid).
+const uint8_t kGcrToNibble[32] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0x09, 0x0A, 0x0B, 0xFF, 0x0D, 0x0E, 0x0F,
+    0xFF, 0xFF, 0x02, 0x03, 0xFF, 0x05, 0x06, 0x07,
+    0xFF, 0x00, 0x08, 0x01, 0xFF, 0x04, 0x0C, 0xFF,
+};
+} // namespace
 
 AM32Motor::AM32Motor(uint8_t gpioPin, bool reversed, uint8_t polePairs)
     : _gpioPin(gpioPin), _reversed(reversed), _polePairs(polePairs > 0 ? polePairs : 1), _initialized(false),
@@ -161,7 +167,7 @@ void AM32Motor::armRx() {
 
 void AM32Motor::buildFrame(uint16_t value) {
     uint16_t packet = (value & 0x07FF) << 1;
-    
+
     if (value > 0 && value < 48) {
         packet |= 1;
     }
@@ -231,7 +237,7 @@ bool AM32Motor::sendRaw(uint16_t value) {
     buildFrame(value);
 
     rmt_transmit_config_t txc = {};
-    txc.flags.eot_level = 1; 
+    txc.flags.eot_level = 1;
     rmt_transmit(_tx, _enc, _txSym, sizeof(_txSym), &txc);
 
     return fresh;
@@ -255,7 +261,7 @@ DShotRxStatus AM32Motor::decode(size_t nsym) {
             break;
         }
     }
-    
+
     _echoPulses = found ? (uint16_t)(p - 1) : (uint16_t)p;
     if (!found || p >= np) return DSHOT_RX_NO_REPLY;
 

@@ -1,50 +1,79 @@
+/**
+ * @file CRSFTelemetryLink.cpp
+ * @brief Implementation of the CRSFTelemetryLink private CRSF packet encoder.
+ */
+
 #include "CRSFTelemetryLink.h"
 #include <cstring>
 #include <limits>
 
 namespace {
-    constexpr uint8_t CRSF_ADDRESS_FLIGHT_CONTROLLER = 0xC8;
-    constexpr uint8_t CRSF_FRAME_TYPE_ARDUPILOT = 0x80;
-    constexpr uint8_t PRIVATE_SUBTYPE = 0xF3;
-    constexpr uint8_t PROTOCOL_VERSION = 2;
-    constexpr size_t MAX_FRAME_SIZE = 64; // Dostatečně velký buffer pro payload
+constexpr uint8_t CRSF_ADDRESS_FLIGHT_CONTROLLER = 0xC8; ///< CRSF flight controller sync address.
+constexpr uint8_t CRSF_FRAME_TYPE_ARDUPILOT = 0x80;      ///< CRSF passthrough frame type used for custom telemetry.
+constexpr uint8_t PRIVATE_SUBTYPE = 0xF3;                ///< Private BattleBot telemetry subtype identifier.
+constexpr uint8_t PROTOCOL_VERSION = 2;                  ///< Wire format version matching EdgeTX Lua decoder.
+constexpr size_t MAX_FRAME_SIZE = 64;                    ///< Maximum permitted CRSF frame size in bytes.
 
-    // Pomocné funkce pro zápis Big-Endian dat
-    void writeValue(uint8_t* dest, uint8_t value) { dest[0] = value; }
-    
-    void writeValue(uint8_t* dest, int16_t value) {
-        dest[0] = static_cast<uint8_t>(value >> 8);
-        dest[1] = static_cast<uint8_t>(value);
-    }
-    
-    void writeValue(uint8_t* dest, uint16_t value) {
-        dest[0] = static_cast<uint8_t>(value >> 8);
-        dest[1] = static_cast<uint8_t>(value);
-    }
-    
-    void writeValue(uint8_t* dest, int32_t value) {
-        dest[0] = static_cast<uint8_t>(value >> 24);
-        dest[1] = static_cast<uint8_t>(value >> 16);
-        dest[2] = static_cast<uint8_t>(value >> 8);
-        dest[3] = static_cast<uint8_t>(value);
-    }
+/**
+ * @brief Writes an 8-bit unsigned integer to the destination buffer.
+ * @param[out] dest Destination byte pointer.
+ * @param value Value to serialize.
+ */
+void writeValue(uint8_t* dest, uint8_t value) { dest[0] = value; }
 
-    void writeValue(uint8_t* dest, float value) {
-        uint32_t bits = 0;
-        std::memcpy(&bits, &value, sizeof(bits));
-        writeValue(dest, static_cast<int32_t>(bits));
-    }
+/**
+ * @brief Writes a 16-bit signed integer in big-endian byte order.
+ * @param[out] dest Destination buffer (at least 2 bytes).
+ * @param value Value to serialize.
+ */
+void writeValue(uint8_t* dest, int16_t value) {
+    dest[0] = static_cast<uint8_t>(value >> 8);
+    dest[1] = static_cast<uint8_t>(value);
+}
+
+/**
+ * @brief Writes a 16-bit unsigned integer in big-endian byte order.
+ * @param[out] dest Destination buffer (at least 2 bytes).
+ * @param value Value to serialize.
+ */
+void writeValue(uint8_t* dest, uint16_t value) {
+    dest[0] = static_cast<uint8_t>(value >> 8);
+    dest[1] = static_cast<uint8_t>(value);
+}
+
+/**
+ * @brief Writes a 32-bit signed integer in big-endian byte order.
+ * @param[out] dest Destination buffer (at least 4 bytes).
+ * @param value Value to serialize.
+ */
+void writeValue(uint8_t* dest, int32_t value) {
+    dest[0] = static_cast<uint8_t>(value >> 24);
+    dest[1] = static_cast<uint8_t>(value >> 16);
+    dest[2] = static_cast<uint8_t>(value >> 8);
+    dest[3] = static_cast<uint8_t>(value);
+}
+
+/**
+ * @brief Writes an IEEE-754 32-bit floating-point value in big-endian byte order.
+ * @param[out] dest Destination buffer (at least 4 bytes).
+ * @param value Floating-point value to serialize.
+ */
+void writeValue(uint8_t* dest, float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    writeValue(dest, static_cast<int32_t>(bits));
+}
 } // namespace
 
 CRSFTelemetryLink::CRSFTelemetryLink(HardwareSerial& serial) : serial_(serial) {}
 
 void CRSFTelemetryLink::connect() {
-    // Pokud je UART sdílen s CRSFReceiver, sběrnice je již inicializována jím.
-    // Pro zcela samostatné použití by se zde volalo: serial_.begin(420000, SERIAL_8N1, rx, tx);
+    // When sharing UART with CRSFReceiver, the bus is already initialized by the receiver.
+    // For standalone usage, initialize with: serial_.begin(420000, SERIAL_8N1, rx, tx);
 }
 
 bool CRSFTelemetryLink::isConnected() const {
-    // UART bez handshake neví o stavu protistrany, lokální port je vždy připraven odesílat.
+    // UART without handshake cannot detect peer presence; local TX port is always ready.
     return true;
 }
 
@@ -54,7 +83,7 @@ void CRSFTelemetryLink::onDisconnect(TelemetryDisconnectCallback callback) {
 
 bool CRSFTelemetryLink::sendTelemetry(const TelemetryData& data) {
     uint8_t frame[MAX_FRAME_SIZE];
-    
+
     frame[0] = CRSF_ADDRESS_FLIGHT_CONTROLLER;
     frame[2] = CRSF_FRAME_TYPE_ARDUPILOT;
     frame[3] = PRIVATE_SUBTYPE;
@@ -64,7 +93,7 @@ bool CRSFTelemetryLink::sendTelemetry(const TelemetryData& data) {
     uint32_t validFields = 0;
     size_t fieldIndex = 0;
 
-    // 1. Průchod makrem pro označení naplněných polí v bitové masce
+    // 1. Walk the field map to populate the validity bitmask.
 #define TELEMETRY_SET_VALID_BIT(name, type) \
     if(data.name.has_value()) { validFields |= (1U << fieldIndex); } \
     ++fieldIndex;
@@ -74,7 +103,7 @@ bool CRSFTelemetryLink::sendTelemetry(const TelemetryData& data) {
 
     writeValue(&frame[6], static_cast<int32_t>(validFields));
 
-    // 2. Zápis samotných dat (pokud data nejsou, vloží se nuly)
+    // 2. Serialize payload fields (unset fields are written as zeroes).
     size_t offset = 10;
 
 #define TELEMETRY_WRITE_FIELD(name, type) \
@@ -84,19 +113,19 @@ bool CRSFTelemetryLink::sendTelemetry(const TelemetryData& data) {
     TELEMETRY_FIELD_MAP(TELEMETRY_WRITE_FIELD)
 #undef TELEMETRY_WRITE_FIELD
 
-    const size_t frameLength = offset + 1; // Započtení CRC
-    frame[1] = frameLength - 2;            // Délka CRSF = Payload + Type + CRC
+    const size_t frameLength = offset + 1; // Include CRC byte
+    frame[1] = frameLength - 2;            // CRSF length = Type + Payload + CRC
 
-    // 3. Výpočet CRC a uložení na konec rámce
+    // 3. Compute and append CRC8-DVB-S2.
     frame[offset] = crc8DvbS2(&frame[2], frameLength - 3);
 
-    // 4. Odeslání do portu
+    // 4. Transmit frame if UART TX buffer has sufficient space.
     if (serial_.availableForWrite() >= static_cast<int>(frameLength)) {
         serial_.write(frame, frameLength);
         ++sequence_;
         return true;
     }
-    
+
     return false;
 }
 
