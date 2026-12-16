@@ -1,3 +1,8 @@
+/**
+ * @file POVDisplay.cpp
+ * @brief Implementation of the POVDisplay WS2812B RMT driver and renderer.
+ */
+
 #include "POVDisplay.h"
 #include "LEDStripMath.h"
 #include "config.h"
@@ -13,8 +18,15 @@ static_assert(LED_STRIP_REFRESH_HZ > 0, "The POV strip refresh rate must be posi
 static_assert(LED_STRIP_REFRESH_HZ <= 1000000, "The POV strip refresh interval must be at least one microsecond");
 
 namespace {
-constexpr uint32_t LED_RMT_RESOLUTION_HZ = 20000000;
+constexpr uint32_t LED_RMT_RESOLUTION_HZ = 20000000; ///< RMT TX clock resolution in Hz (20 MHz, 50 ns/tick).
 
+/**
+ * @brief Scales a packed 24-bit 0xRRGGBB color by an 8-bit brightness factor.
+ *
+ * @param color Input 24-bit RGB color (0xRRGGBB).
+ * @param brightness Brightness multiplier in the range 0..255.
+ * @return Brightness-scaled 24-bit RGB color (0xRRGGBB).
+ */
 uint32_t scaleColor(uint32_t color, uint8_t brightness) {
     uint8_t r = ((color >> 16) & 0xFF) * brightness / 255;
     uint8_t g = ((color >> 8) & 0xFF) * brightness / 255;
@@ -92,7 +104,7 @@ void POVDisplay::update() {
     const uint32_t currentUs = micros();
 
     const bool resetIntegration = _modeChanged || _animationChanged;
-    
+
     if(resetIntegration) {
         _animationStartMs = currentMs;
         _modeChanged = false;
@@ -103,11 +115,11 @@ void POVDisplay::update() {
     if(!LEDStripMath::shouldRefresh(currentUs, _lastRefreshUs, refreshIntervalUs, _frameSent)) {
         return;
     }
-    
+
     if(_mode == POVDisplayMode::Spinning) {
         LEDStripMath::IntegrationState state = LEDStripMath::updateIntegration(
             _angleRadians, _lastIntegrationUs, currentUs, _angularVelocityRadPerSec, resetIntegration);
-        
+
         _angleRadians = state.angleRadians;
         _lastIntegrationUs = state.lastUpdateUs;
 
@@ -137,7 +149,7 @@ void POVDisplay::renderStaticStrip(LEDStripAnimation animation, uint32_t elapsed
 
     switch(animation) {
         case LEDStripAnimation::Bootup:
-            if((elapsedMs % 250) < 125) color = 0x0000FF; 
+            if((elapsedMs % 250) < 125) color = 0x0000FF;
             break;
         case LEDStripAnimation::Idle:
             if((elapsedMs % 2000) < 100 || ((elapsedMs % 2000) > 200 && (elapsedMs % 2000) < 300)) {
@@ -173,7 +185,7 @@ void POVDisplay::renderSpinningStrip(LEDStripAnimation animation) {
     if(LEDStripImages::hasImage(animation)) {
         const uint16_t sector = LEDStripMath::angleToSector(_angleRadians, LED_STRIP_SECTOR_COUNT);
         const uint32_t* sectorData = LEDStripImages::getSectorPixels(animation, sector);
-        
+
         if(sectorData != nullptr) {
             for(uint16_t i = 0; i < LED_STRIP_LED_COUNT; ++i) {
                 _pixels[i] = sectorData[i];
@@ -201,9 +213,9 @@ bool POVDisplay::transmitFrame(uint16_t pixelCount) {
 
     for(uint16_t i = 0; i < pixelCount; ++i) {
         const uint32_t color = _pixels[i];
-        _txBytes[3 * i] = static_cast<uint8_t>(color >> 8);  // Green
+        _txBytes[3 * i] = static_cast<uint8_t>(color >> 8);      // Green
         _txBytes[3 * i + 1] = static_cast<uint8_t>(color >> 16); // Red
-        _txBytes[3 * i + 2] = static_cast<uint8_t>(color); // Blue
+        _txBytes[3 * i + 2] = static_cast<uint8_t>(color);       // Blue
     }
 
     rmt_transmit_config_t transmitConfig = {};
